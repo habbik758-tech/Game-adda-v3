@@ -29,20 +29,20 @@ interface ActionSheetModalProps {
   getFilledSlots: (match: TournamentMatch) => number;
   onClose: () => void;
   onOpenAddCoins: () => void;
-  onJoinMatch: (match: TournamentMatch, position?: number) => { ok: boolean; err?: string };
+  onJoinMatch: (match: TournamentMatch, position?: number) => Promise<{ ok: boolean; err?: string }>;
   onSubmitDeposit: (
     coinsAmount: number,
     payMethod: 'GPay' | 'PhonePe' | 'FamPay',
     utr: string
-  ) => { ok: boolean; err?: string };
-  onRedeemCoins: (amt: string, via: string, upi: string) => string | null;
+  ) => Promise<{ ok: boolean; err?: string }>;
+  onRedeemCoins: (amt: string, via: string, upi: string) => Promise<string | null>;
   onSaveProfile: (
     ign: string,
     uid: string,
     gameName: string,
     wa: string,
     phone: string
-  ) => string | null;
+  ) => Promise<string | null>;
 }
 
 function getTakenPositions(match: TournamentMatch, totalFilled: number): Set<number> {
@@ -138,12 +138,12 @@ export function ActionSheetModal({
     const { perKillCoins } = getMatchPrizeDetails(match);
     const allSlots = Array.from({ length: match.slots }, (_, idx) => idx + 1);
 
-    const handleConfirmJoin = () => {
+    const handleConfirmJoin = async () => {
       if (selectedPosition === null) {
         setErr('Pehle apni Match Position select karein.');
         return;
       }
-      const res = onJoinMatch(match, selectedPosition);
+      const res = await onJoinMatch(match, selectedPosition);
       if (res.ok) onClose();
       else if (res.err) setErr(res.err);
     };
@@ -382,8 +382,8 @@ export function ActionSheetModal({
             setShowQr(true);
           };
 
-          const handleConfirmQrPayment = (utr: string) => {
-            const res = onSubmitDeposit(parsedAmt, payMethod, utr);
+          const handleConfirmQrPayment = async (utr: string) => {
+            const res = await onSubmitDeposit(parsedAmt, payMethod, utr);
             if (res.ok) {
               setSubmittedUtr(utr);
             }
@@ -822,8 +822,8 @@ export function ActionSheetModal({
 
               <button
                 type="button"
-                onClick={() => {
-                  const errorMsg = onRedeemCoins(amt, via, upi);
+                onClick={async () => {
+                  const errorMsg = await onRedeemCoins(amt, via, upi);
                   if (errorMsg) setErr(errorMsg);
                   else onClose();
                 }}
@@ -915,8 +915,8 @@ export function ActionSheetModal({
 
             <button
               type="button"
-              onClick={() => {
-                const errorMsg = onSaveProfile(ign, uid, gameName, wa, phone);
+              onClick={async () => {
+                const errorMsg = await onSaveProfile(ign, uid, gameName, wa, phone);
                 if (errorMsg) setErr(errorMsg);
                 else onClose();
               }}

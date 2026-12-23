@@ -1,40 +1,42 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   Check,
   CheckCircle2,
+  Clock,
   Gamepad2,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   UserPlus,
   Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { UserProfile } from '../types';
+import { BotCheckWidget, type BotCheckPayload } from './BotCheckWidget';
 import { BRAND_LOGO_SRC } from './BrandMark';
 import { CoinIcon } from './CoinIcon';
 import { LegalPage, type LegalPageType } from './LegalPage';
 
 interface AuthScreenProps {
-  onDone: (user: UserProfile) => void;
+  onDone: (user: UserProfile, sessionToken: string) => void;
 }
 
 const ARENA_STEPS = [
   {
     num: '01',
-    title: 'Link Your Free Fire UID',
-    desc: 'Apna IGN aur 8–12 digit UID verify karein.',
+    title: 'Create Your Player Identity',
+    desc: 'Register with your mobile number, in-game name (IGN), and verified Free Fire UID to build your player profile.',
   },
   {
     num: '02',
-    title: 'Enter Custom Lobbies',
-    desc: 'Solo, Duo, Squad aur Clash Squad matches join karein.',
+    title: 'Choose Your Battle',
+    desc: 'Explore Solo, Duo, Squad, and Clash Squad tournaments. Select your preferred match and reserve your slot.',
   },
   {
     num: '03',
-    title: 'Win Gamer Adda Coins',
-    desc: 'Leaderboard rank badhayein aur winnings redeem karein.',
+    title: 'Play, Earn & Redeem Rewards',
+    desc: 'Compete with skill, track your match results, climb the leaderboard, withdraw eligible amounts, and redeem your Gamer Adda Coins for exciting gift vouchers.',
   },
 ];
 
@@ -45,6 +47,29 @@ function getLegalPageFromPath(): LegalPageType | null {
   return null;
 }
 
+function getOrCreateDeviceId(): string {
+  const key = 'ga_device_id';
+  try {
+    const existing = localStorage.getItem(key);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) return existing;
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `dev_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+    localStorage.setItem(key, generated);
+    return generated;
+  } catch {
+    return `dev_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
+
+function formatSeconds(sec: number): string {
+  const clamped = Math.max(0, sec);
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 export function AuthScreen({ onDone }: AuthScreenProps) {
   const [mode, setMode] = useState<'Login' | 'Sign Up'>('Login');
   const [phone, setPhone] = useState('');
@@ -53,11 +78,54 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
   const [ign, setIgn] = useState('');
   const [uid, setUid] = useState('');
   const [agreedToTerms, setAgreedToTerms] = useState(false);
+  const [honeypot, setHoneypot] = useState('');
+  const [formToken, setFormToken] = useState('');
+  const [botCheck, setBotCheck] = useState<BotCheckPayload | null>(null);
+  const [botResetKey, setBotResetKey] = useState(0);
+  const [deviceId] = useState<string>(getOrCreateDeviceId);
+  const [expiresInSec, setExpiresInSec] = useState(0);
+  const [resendInSec, setResendInSec] = useState(0);
+  const [smsConfigured, setSmsConfigured] = useState(true);
   const [legalPage, setLegalPage] = useState<LegalPageType | null>(getLegalPageFromPath);
+  const [legalModal, setLegalModal] = useState<LegalPageType | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [logoFailed, setLogoFailed] = useState(false);
   const otpInputRef = useRef<HTMLInputElement>(null);
+
+  const handleBotCheckChange = useCallback((payload: BotCheckPayload | null) => {
+    setBotCheck(payload);
+    if (payload) setError((prev) => (prev.toLowerCase().includes('verification') || prev.toLowerCase().includes('captcha') ? '' : prev));
+  }, []);
+
+  const fetchFormToken = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/form-token', {
+        cache: 'no-store',
+        headers: { 'X-Device-Id': deviceId },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { token?: string };
+      if (data.token) setFormToken(data.token);
+    } catch {
+      // Token will be retried when submitting
+    }
+  }, [deviceId]);
+
+  useEffect(() => {
+    if (!otpSent && !formToken) {
+      void fetchFormToken();
+    }
+  }, [otpSent, formToken, mode, fetchFormToken]);
+
+  useEffect(() => {
+    if (!otpSent) return;
+    const timer = window.setInterval(() => {
+      setExpiresInSec((prev) => Math.max(0, prev - 1));
+      setResendInSec((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [otpSent]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -67,8 +135,11 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  const openLegalModal = (page: LegalPageType) => {
+    setLegalModal(page);
+  };
+
   const openLegalPage = (page: LegalPageType) => {
-    setMode('Sign Up');
     setLegalPage(page);
     const targetPath = page === 'terms' ? '/terms' : '/privacy';
     if (window.location.pathname !== targetPath) {
@@ -84,14 +155,25 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
     }
   };
 
+  const resetChallenges = () => {
+    setFormToken('');
+    setBotCheck(null);
+    setBotResetKey((k) => k + 1);
+    void fetchFormToken();
+  };
+
   const handleSwitchMode = (nextMode: 'Login' | 'Sign Up') => {
     setMode(nextMode);
     setOtpSent(false);
     setOtp('');
+    setExpiresInSec(0);
+    setResendInSec(0);
+    setSmsConfigured(true);
     setError('');
+    resetChallenges();
   };
 
-  const handleSendOtp = () => {
+  const handleSendOtp = async () => {
     if (!/^[6-9]\d{9}$/.test(phone)) {
       setError('Please enter a valid 10-digit mobile number.');
       return;
@@ -106,65 +188,112 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
       );
       return;
     }
+    if (!botCheck) {
+      setError('Please complete the human verification check first.');
+      return;
+    }
+
+    setSubmitting(true);
     setError('');
-    setOtpSent(true);
-    window.setTimeout(() => otpInputRef.current?.focus(), 60);
+    try {
+      const res = await fetch('/api/auth/send-otp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': deviceId,
+        },
+        body: JSON.stringify({
+          purpose: mode === 'Sign Up' ? 'signup' : 'login',
+          phone,
+          ign: ign.trim(),
+          uid,
+          agreedToTerms: mode === 'Sign Up' ? agreedToTerms : undefined,
+          website: honeypot,
+          formToken,
+          ...botCheck,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        expiresInSec?: number;
+        resendInSec?: number;
+        smsConfigured?: boolean;
+      };
+      if (!res.ok) {
+        if (typeof data.resendInSec === 'number') {
+          setResendInSec(data.resendInSec);
+        }
+        resetChallenges();
+        setError(data.error || 'Could not send OTP. Please try again.');
+        return;
+      }
+      setExpiresInSec(data.expiresInSec ?? 180);
+      setResendInSec(data.resendInSec ?? 45);
+      setSmsConfigured(Boolean(data.smsConfigured));
+      setOtp('');
+      setOtpSent(true);
+      window.setTimeout(() => otpInputRef.current?.focus(), 60);
+    } catch {
+      setError('Unable to reach server. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleVerify = async () => {
-    if (otp !== '1234') {
-      setError('OTP galat hai. Demo OTP 1234 hai.');
+    if (!/^\d{4}$/.test(otp)) {
+      setError('Please enter the 4-digit OTP.');
+      return;
+    }
+    if (expiresInSec <= 0) {
+      setError('OTP has expired. Please request a new OTP.');
       return;
     }
 
-    if (mode === 'Sign Up') {
-      if (!agreedToTerms) {
-        setError(
-          'Please agree to the Terms & Conditions and Privacy Policy before creating an account.'
-        );
+    setSubmitting(true);
+    setError('');
+    try {
+      const res = await fetch('/api/auth/verify-otp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': deviceId,
+        },
+        body: JSON.stringify({
+          purpose: mode === 'Sign Up' ? 'signup' : 'login',
+          phone,
+          otp,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        locked?: boolean;
+        user?: UserProfile;
+        sessionToken?: string;
+      };
+      if (!res.ok || !data.user || !data.sessionToken) {
+        setError(data.error || 'Incorrect OTP. Please try again.');
+        if (data.locked) {
+          setOtp('');
+          setExpiresInSec(0);
+        }
         return;
       }
-
-      setSubmitting(true);
-      setError('');
-      try {
-        const res = await fetch('/api/auth/register', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            phone,
-            ign: ign.trim(),
-            uid,
-            agreedToTerms,
-          }),
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          error?: string;
-          user?: UserProfile;
-        };
-        if (!res.ok || !data.user) {
-          setError(
-            data.error ||
-              'Please agree to the Terms & Conditions and Privacy Policy before creating an account.'
-          );
-          return;
-        }
-        onDone(data.user);
-      } catch {
-        setError('Unable to reach server. Please try again.');
-      } finally {
-        setSubmitting(false);
-      }
-      return;
+      onDone(data.user, data.sessionToken);
+    } catch {
+      setError('Unable to reach server. Please try again.');
+    } finally {
+      setSubmitting(false);
     }
+  };
 
-    onDone({
-      phone,
-      ign: ign.trim() || 'DemoPlayer',
-      uid: uid || '2847561930',
-      gameName: ign.trim() || 'DemoPlayer',
-      wa: phone,
-    });
+  const handleResendRequest = () => {
+    if (resendInSec > 0) return;
+    setOtpSent(false);
+    setOtp('');
+    setSmsConfigured(true);
+    setError('');
+    resetChallenges();
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -172,32 +301,39 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
     if (otpSent) {
       void handleVerify();
     } else {
-      handleSendOtp();
+      void handleSendOtp();
     }
   };
 
-  const handleInstantDemo = () => {
-    const demoPhone = phone && /^[6-9]\d{9}$/.test(phone) ? phone : '9876543210';
-    const demoIgn = ign.trim() || 'ViperDemo';
-    const demoUid = /^\d{8,12}$/.test(uid) ? uid : '2847561930';
-    onDone({
-      phone: demoPhone,
-      ign: demoIgn,
-      uid: demoUid,
-      gameName: demoIgn,
-      wa: demoPhone,
-    });
-  };
-
-  const handleFillDemoOtp = () => {
-    setOtp('1234');
+  const handleInstantDemo = async () => {
+    setSubmitting(true);
     setError('');
-    otpInputRef.current?.focus();
+    try {
+      const res = await fetch('/api/auth/demo-login', {
+        method: 'POST',
+        headers: { 'X-Device-Id': deviceId },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        user?: UserProfile;
+        sessionToken?: string;
+      };
+      if (!res.ok || !data.user || !data.sessionToken) {
+        setError(data.error || 'Demo entry is currently unavailable.');
+        return;
+      }
+      onDone(data.user, data.sessionToken);
+    } catch {
+      setError('Unable to reach server. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   if (legalPage) {
     return (
       <LegalPage
+        mode="page"
         page={legalPage}
         onBack={closeLegalPage}
         onSwitchPage={openLegalPage}
@@ -305,7 +441,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                 </h2>
                 <p className="text-xs text-[#A49EBD] mt-0.5">
                   {otpSent
-                    ? `+91 ${phone} par 4-digit demo code bheja gaya hai`
+                    ? `+91 ${phone} par 4-digit OTP bheja gaya hai`
                     : mode === 'Login'
                     ? 'Apne registered mobile number se enter karein'
                     : 'Free Fire UID aur IGN link karke shuru karein'}
@@ -347,6 +483,17 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4">
+              {/* Invisible honeypot trap for automated bots */}
+              <input
+                type="text"
+                name="website"
+                value={honeypot}
+                onChange={(e) => setHoneypot(e.target.value)}
+                tabIndex={-1}
+                autoComplete="off"
+                aria-hidden="true"
+                className="sr-only absolute -left-[9999px] h-0 w-0 opacity-0 pointer-events-none"
+              />
               {!otpSent ? (
                 <>
                   {/* Phone Input with +91 Prefix */}
@@ -457,7 +604,10 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                       onClick={() => {
                         setOtpSent(false);
                         setOtp('');
+                        setSmsConfigured(true);
+                        setExpiresInSec(0);
                         setError('');
+                        resetChallenges();
                       }}
                       className="font-semibold text-[#C084FC] hover:text-white transition-colors cursor-pointer"
                     >
@@ -507,23 +657,46 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-xs pt-0.5">
-                    <span className="text-[#A49EBD]">
-                      Demo OTP:{' '}
-                      <span className="font-[family-name:var(--font-mono)] font-bold text-[#C084FC]">
-                        1234
+                  <div className="flex items-center justify-between gap-2 text-xs pt-0.5">
+                    <span className="inline-flex items-center gap-1.5 text-[#A49EBD] font-[family-name:var(--font-mono)] tabular-nums">
+                      <Clock className="w-3.5 h-3.5 text-[#C084FC]" aria-hidden="true" />
+                      <span>
+                        {expiresInSec > 0
+                          ? `Expires in ${formatSeconds(expiresInSec)}`
+                          : 'OTP expired'}
                       </span>
                     </span>
                     <button
                       type="button"
-                      onClick={handleFillDemoOtp}
-                      className="font-semibold text-[#C084FC] hover:text-white transition-colors cursor-pointer inline-flex items-center gap-1"
+                      disabled={resendInSec > 0}
+                      onClick={handleResendRequest}
+                      className={`font-semibold transition-colors inline-flex items-center gap-1 tabular-nums ${
+                        resendInSec > 0
+                          ? 'text-[#A49EBD]/60 cursor-not-allowed'
+                          : 'text-[#C084FC] hover:text-white cursor-pointer'
+                      }`}
                     >
-                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Auto-fill 1234</span>
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {resendInSec > 0 ? `Resend in ${resendInSec}s` : 'Resend OTP'}
+                      </span>
                     </button>
                   </div>
+
+                  {!smsConfigured && (
+                    <p className="text-[11px] text-[#A49EBD] bg-[#07060B] border border-[#261C3B] rounded-lg px-3 py-1.5">
+                      SMS delivery is not connected on the server yet. OTP codes are never sent to the app UI or API response.
+                    </p>
+                  )}
                 </motion.div>
+              )}
+
+              {!otpSent && (
+                <BotCheckWidget
+                  resetKey={botResetKey}
+                  deviceId={deviceId}
+                  onChange={handleBotCheckChange}
+                />
               )}
 
               {error && (
@@ -561,29 +734,29 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                       className="text-xs sm:text-[13px] text-[#A49EBD] leading-snug cursor-pointer select-none"
                     >
                       I agree to the{' '}
-                      <a
-                        href="/terms"
+                      <button
+                        type="button"
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
-                          openLegalPage('terms');
+                          openLegalModal('terms');
                         }}
-                        className="font-semibold text-[#C084FC] underline underline-offset-2 hover:text-white transition-colors"
+                        className="font-semibold text-[#C084FC] underline underline-offset-2 hover:text-white transition-colors cursor-pointer"
                       >
                         Terms &amp; Conditions
-                      </a>{' '}
+                      </button>{' '}
                       and{' '}
-                      <a
-                        href="/privacy"
+                      <button
+                        type="button"
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
-                          openLegalPage('privacy');
+                          openLegalModal('privacy');
                         }}
-                        className="font-semibold text-[#C084FC] underline underline-offset-2 hover:text-white transition-colors"
+                        className="font-semibold text-[#C084FC] underline underline-offset-2 hover:text-white transition-colors cursor-pointer"
                       >
                         Privacy Policy
-                      </a>
+                      </button>
                       .
                     </label>
                   </div>
@@ -606,7 +779,9 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                 >
                   <span>
                     {submitting
-                      ? 'Creating Account...'
+                      ? otpSent
+                        ? 'Verifying OTP...'
+                        : 'Sending OTP...'
                       : otpSent
                       ? 'Verify & Enter Arena'
                       : mode === 'Login'
@@ -616,11 +791,12 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                   <ArrowRight className="w-4 h-4" aria-hidden="true" />
                 </button>
 
-                {!otpSent && (
+                {!otpSent && mode === 'Login' && (
                   <button
                     type="button"
-                    onClick={handleInstantDemo}
-                    className="w-full min-h-[44px] rounded-xl bg-[#07060B] border border-[#261C3B] hover:border-[#A855F7]/70 text-xs font-bold text-[#C084FC] hover:text-white transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-2"
+                    disabled={submitting}
+                    onClick={() => void handleInstantDemo()}
+                    className="w-full min-h-[44px] rounded-xl bg-[#07060B] border border-[#261C3B] hover:border-[#A855F7]/70 disabled:opacity-60 text-xs font-bold text-[#C084FC] hover:text-white transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-2"
                   >
                     <Zap className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>1-Tap Instant Demo Entry</span>
@@ -641,6 +817,15 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
           </div>
         </motion.div>
       </div>
+
+      {legalModal && (
+        <LegalPage
+          mode="modal"
+          page={legalModal}
+          onBack={() => setLegalModal(null)}
+          onSwitchPage={setLegalModal}
+        />
+      )}
     </div>
   );
 }

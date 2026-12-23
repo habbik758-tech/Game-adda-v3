@@ -38,8 +38,6 @@ export function createInitialMatches(now: number = Date.now()): TournamentMatch[
       at: firstUpcomingSlot,
       slots: 48,
       filled: 36,
-      room: '84521973',
-      pass: 'GA77',
     },
     {
       id: 'm8',
@@ -58,8 +56,6 @@ export function createInitialMatches(now: number = Date.now()): TournamentMatch[
       at: firstUpcomingSlot + 15 * MINUTE_MS,
       slots: 48,
       filled: 14,
-      room: '61940281',
-      pass: 'QS15',
     },
     {
       id: 'm2',
@@ -78,8 +74,6 @@ export function createInitialMatches(now: number = Date.now()): TournamentMatch[
       at: firstUpcomingSlot + 30 * MINUTE_MS,
       slots: 48,
       filled: 21,
-      room: '55210846',
-      pass: 'SR19',
     },
     {
       id: 'm3',
@@ -98,8 +92,6 @@ export function createInitialMatches(now: number = Date.now()): TournamentMatch[
       at: firstUpcomingSlot + 60 * MINUTE_MS,
       slots: 48,
       filled: 48,
-      room: '33019284',
-      pass: 'DD42',
     },
     {
       id: 'm4',
@@ -114,8 +106,6 @@ export function createInitialMatches(now: number = Date.now()): TournamentMatch[
       at: firstUpcomingSlot + 90 * MINUTE_MS,
       slots: 8,
       filled: 3,
-      room: '90871234',
-      pass: 'CS88',
     },
     {
       id: 'm5',
@@ -272,8 +262,6 @@ export function ensureUpcomingMatches(
         code,
         ...tpl,
         at: nextSlot,
-        room: String(41000000 + ((nextSlot / MINUTE_MS) % 58000000)),
-        pass: `GA${10 + (seq % 89)}`,
       });
       added += 1;
     }

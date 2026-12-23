@@ -16,7 +16,7 @@ interface QrPaymentStepProps {
   amount: number;
   payMethod: 'GPay' | 'PhonePe' | 'FamPay';
   onBack: () => void;
-  onConfirmPaid: (utr: string) => { ok: boolean; err?: string };
+  onConfirmPaid: (utr: string) => Promise<{ ok: boolean; err?: string }>;
 }
 
 const MERCHANT_UPI = 'gameradda@upi';
@@ -94,12 +94,12 @@ export function QrPaymentStep({
     }
   };
 
-  const handleVerifyAndSubmit = () => {
+  const handleVerifyAndSubmit = async () => {
     if (!/^\d{12}$/.test(utr)) {
       setUtrErr('12 digit ka sahi UTR / Reference number likhein.');
       return;
     }
-    const res = onConfirmPaid(utr);
+    const res = await onConfirmPaid(utr);
     if (!res.ok) {
       setUtrErr(res.err || 'UTR submit nahi ho paya.');
       return;

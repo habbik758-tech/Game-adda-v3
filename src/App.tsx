@@ -47,16 +47,13 @@ export default function App() {
     matches,
     now,
     toast,
+    refreshState,
     getFilledSlots,
     login,
     logout,
     updateProfile,
     joinMatch,
     submitDepositRequest,
-    approveDepositRequest,
-    rejectDepositRequest,
-    approveWithdrawalTx,
-    rejectWithdrawalTx,
     redeemCoins,
   } = useBattleZoneState();
 
@@ -89,6 +86,7 @@ export default function App() {
   if (legalRoute) {
     return (
       <LegalPage
+        mode="page"
         page={legalRoute}
         onBack={() => {
           setLegalRoute(null);
@@ -216,8 +214,10 @@ export default function App() {
         {activeTab === 'Profile' && (
           <ProfileView
             user={user}
+            matches={matches}
+            joinedIds={joinedIds}
             pendingAdminCount={pendingAdminCount}
-            onEditProfile={() => setModal({ type: 'edit' })}
+            onSaveProfile={updateProfile}
             onOpenRules={() => setModal({ type: 'rules' })}
             onOpenAdmin={() => setAdminOpen(true)}
             onLogout={() => {
@@ -285,13 +285,8 @@ export default function App() {
       {/* Admin Verification Panel */}
       <AdminPanelDrawer
         open={adminOpen}
-        depositRequests={depositRequests}
-        transactions={transactions}
         onClose={() => setAdminOpen(false)}
-        onApproveDeposit={approveDepositRequest}
-        onRejectDeposit={rejectDepositRequest}
-        onApproveWithdrawal={approveWithdrawalTx}
-        onRejectWithdrawal={rejectWithdrawalTx}
+        onStateMutated={() => void refreshState()}
       />
     </div>
   );
